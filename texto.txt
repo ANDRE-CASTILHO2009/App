@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GoMove - Mobilidade Urbana</title>
+    <!-- Carrega Tailwind CSS para estilização moderna e responsiva -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <!-- Carrega Leaflet CSS para o mapa -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        /* Garante que o mapa tenha uma altura visível */
+        #map { height: 40vh; z-index: 10; border-radius: 1rem; }
+        .bg-primary { background-color: #6B46C1; /* Indigo/Violeta */ }
+        .text-primary { color: #6B46C1; }
+        .btn-primary {
+            background-color: #6B46C1;
+            transition: transform 0.1s ease, box-shadow 0.1s ease;
+        }
+        .btn-primary:hover {
+            background-color: #553C9A;
+            transform: translateY(-1px);
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        .container-shadow {
+            box-shadow: 0 -10px 20px rgba(0, 0, 0, 0.05);
+        }
+        /* Estilo para simular o ícone do motorista */
+        .driver-icon {
+            width: 30px;
+            height: 30px;
+            background-color: #059669; /* Verde para motorista */
+            border-radius: 50%;
+            border: 3px solid white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            color: white;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body class="bg-gray-100 min-h-screen flex flex-col">
+
+    <!-- Cabeçalho (Fixo) -->
+    <header class="p-4 bg-white shadow-md z-20">
+        <h1 class="text-3xl font-bold text-primary">GoMove</h1>
+        <p class="text-sm text-gray-500">Sua viagem, no seu tempo.</p>
+    </header>
+
+    <!-- Área Principal (Mapa e Container de Interação) -->
+    <main class="flex-grow flex flex-col">
+        <!-- Mapa (40% da altura da tela na vertical) -->
+        <div id="map" class="w-full"></div>
+
+        <!-- Container de Interação (Sombra para dar destaque de "popup") -->
+        <div id="interaction-container" class="bg-white p-6 pt-8 rounded-t-3xl flex-grow container-shadow relative z-20 -mt-6">
+            
+            <!-- Estado 1: Seleção de Locais -->
+            <div id="state-select" class="space-y-4">
+                <h2 class="text-xl font-bold text-gray-800">Para onde vamos hoje?</h2>
+                
+                <!-- Input de Origem (A) -->
+                <div class="relative">
+                    <input type="text" id="origin-input" value="Rua A, Ponto de Partida" class="w-full p-4 pl-12 border-2 border-gray-200 rounded-xl focus:border-primary focus:outline-none" placeholder="Ponto de partida (A)" readonly>
+                    <div class="absolute left-4 top-1/2 transform -translate-y-1/2 w-3 h-3 bg-green-500 rounded-full border-2 border-white"></div>
+                </div>
+                
+                <!-- Input de Destino (B) -->
+                <div class="relative">
+                    <input type="text" id="destination-input" value="Avenida B, Shopping Central" class="w-full p-4 pl-12 border-2 border-gray-200 rounded-xl focus:border-primary focus:outline-none" placeholder="Destino (B)" readonly>
+                    <div class="absolute left-4 top-1/2 transform -translate-y-1/2 w-3 h-3 bg-red-500 rounded-full border-2 border-white"></div>
+                </div>
+
+                <!-- Botão de Solicitação -->
+                <button id="request-button" onclick="requestRide()" class="btn-primary w-full py-3 rounded-xl text-white font-bold text-lg shadow-lg">
+                    Solicitar Viagem (R$ 19,50)
+                </button>
+            </div>
+
+            <!-- Estado 2: Motorista a Caminho/Status -->
+            <div id="state-status" class="hidden text-center space-y-4">
+                <h2 id="status-title" class="text-2xl font-bold text-gray-800">Procurando Motorista...</h2>
+                <div id="driver-card" class="hidden bg-gray-50 p-4 rounded-xl flex items-center space-x-4">
+                    <img src="https://placehold.co/64x64/6B46C1/ffffff?text=D" alt="Foto do Motorista" class="w-16 h-16 rounded-full object-cover border-4 border-primary">
+                    <div class="text-left">
+                        <p class="font-bold text-lg text-gray-800">Motorista: Daniela S.</p>
+                        <p class="text-sm text-gray-600">Carro: Toyota Etios · ABC-1234</p>
+                        <p id="arrival-time" class="text-md font-semibold text-green-600 mt-1">Chega em 3 min</p>
+                    </div>
+                </div>
+
+                <!-- Botão de Cancelar -->
+                <button onclick="cancelRide()" class="text-red-500 hover:text-red-700 font-semibold mt-4">
+                    Cancelar Viagem
+                </button>
+            </div>
+
+        </div>
+    </main>
+
+    <!-- Carrega Leaflet JS -->
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+    <script>
+        // Variáveis Globais
+        let map;
+        let originMarker, destinationMarker, driverMarker;
+        let rideInterval;
+        let currentState = 'select'; // 'select', 'searching', 'enroute'
+
+        // Coordenadas simuladas (Porto União/SC como exemplo)
+        const COORDS = {
+            origin: [-26.2415, -51.0847], // Ponto de partida
+            destination: [-26.2550, -51.0700], // Destino final
+            initialDriver: [-26.2300, -51.0950] // Ponto inicial do motorista
+        };
+        
+        // Elementos DOM
+        const mapElement = document.getElementById('map');
+        const stateSelect = document.getElementById('state-select');
+        const stateStatus = document.getElementById('state-status');
+        const statusTitle = document.getElementById('status-title');
+        const driverCard = document.getElementById('driver-card');
+        const arrivalTimeElement = document.getElementById('arrival-time');
+        const requestButton = document.getElementById('request-button');
+
+        /**
+         * Inicializa o mapa com Leaflet.
+         */
+        function initializeMap() {
+            // Cria o mapa e centraliza na origem simulada
+            map = L.map('map').setView(COORDS.origin, 14);
+
+            // Adiciona o layer de tiles (OpenStreetMap)
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+
+            // Ícone customizado para os pontos A e B
+            const defaultIcon = (color) => L.divIcon({
+                className: '',
+                html: `<div style="background-color: ${color}; width: 15px; height: 15px; border-radius: 50%; border: 3px solid white; box-shadow: 0 0 5px rgba(0,0,0,0.5);"></div>`,
+                iconSize: [18, 18],
+                iconAnchor: [9, 18]
+            });
+
+            // Adiciona o marcador de Origem (verde)
+            originMarker = L.marker(COORDS.origin, {
+                icon: defaultIcon('#10B981')
+            }).addTo(map).bindPopup("Origem: Rua A, Ponto de Partida");
+
+            // Adiciona o marcador de Destino (vermelho)
+            destinationMarker = L.marker(COORDS.destination, {
+                icon: defaultIcon('#EF4444')
+            }).addTo(map).bindPopup("Destino: Avenida B, Shopping Central");
+            
+            // Ajusta o zoom para mostrar A e B
+            const bounds = L.latLngBounds(COORDS.origin, COORDS.destination);
+            map.fitBounds(bounds, { padding: [50, 50] });
+
+            // Invalida o tamanho do mapa após a inicialização para garantir que ele seja renderizado corretamente
+            setTimeout(() => {
+                if (map) {
+                    map.invalidateSize();
+                }
+            }, 100);
+        }
+
+        /**
+         * Simula a solicitação e o rastreamento da viagem.
+         */
+        function requestRide() {
+            if (currentState !== 'select') return;
+            
+            // 1. Muda o estado da UI para 'searching'
+            currentState = 'searching';
+            stateSelect.classList.add('hidden');
+            stateStatus.classList.remove('hidden');
+            statusTitle.textContent = 'Procurando Motorista... 🔍';
+            driverCard.classList.add('hidden');
+            requestButton.disabled = true;
+
+            // 2. Simula o tempo de busca (2 segundos)
+            setTimeout(() => {
+                startTracking();
+            }, 2000);
+        }
+
+        /**
+         * Inicia o rastreamento do motorista.
+         */
+        function startTracking() {
+            // 1. Muda o estado para 'enroute'
+            currentState = 'enroute';
+            statusTitle.textContent = 'Motorista Encontrado! 🎉';
+            driverCard.classList.remove('hidden');
+            
+            // 2. Adiciona o marcador do motorista no mapa
+            const driverIcon = L.divIcon({
+                className: 'driver-icon',
+                html: 'D',
+                iconSize: [30, 30],
+                iconAnchor: [15, 30]
+            });
+
+            driverMarker = L.marker(COORDS.initialDriver, {
+                icon: driverIcon
+            }).addTo(map).bindPopup("Daniela S. - Chegando em breve!");
+            
+            // 3. Simulação de movimento (trajetória simples e linear)
+            const driverStart = COORDS.initialDriver;
+            const driverEnd = COORDS.origin;
+            const steps = 50; // Número de passos para a animação
+            let step = 0;
+            let timeRemaining = 3 * 60; // 3 minutos em segundos
+
+            // Função de interpolação para o movimento
+            const lerp = (a, b, t) => a + (b - a) * t;
+
+            // Define o intervalo de atualização
+            rideInterval = setInterval(() => {
+                if (step <= steps) {
+                    const t = step / steps;
+                    const lat = lerp(driverStart[0], driverEnd[0], t);
+                    const lng = lerp(driverStart[1], driverEnd[1], t);
+
+                    // Move o marcador do motorista
+                    driverMarker.setLatLng([lat, lng]);
+
+                    // Atualiza o tempo restante (apenas no primeiro minuto para manter a simulação simples)
+                    if (timeRemaining > 0) {
+                        timeRemaining -= 1; // Subtrai 1 segundo a cada 500ms (simulação)
+                        const minutes = Math.floor(timeRemaining / 60);
+                        const seconds = timeRemaining % 60;
+                        arrivalTimeElement.textContent = `Chega em ${minutes} min ${seconds} seg`;
+                    } else if (step === steps) {
+                        // Chegou ao ponto de partida
+                        arrivalTimeElement.textContent = "Chegou ao local de partida!";
+                        driverMarker.setPopupContent("Daniela S. - Chegou ao local!").openPopup();
+                        clearInterval(rideInterval);
+                        
+                        // Após 5 segundos, inicia a viagem
+                        setTimeout(() => {
+                            statusTitle.textContent = 'Viagem em Andamento! 🚗';
+                            arrivalTimeElement.textContent = "Destino: Avenida B, Shopping Central";
+                            simulateTrip();
+                        }, 5000);
+                    }
+                    step++;
+                }
+            }, 500); // Atualiza a cada 0.5 segundos
+        }
+
+        /**
+         * Simula a viagem do ponto de Origem ao Destino.
+         */
+        function simulateTrip() {
+             // 1. Remove o ponto de partida do mapa para limpar a visualização
+            map.removeLayer(originMarker);
+
+            // 2. Move o motorista (que agora está no ponto de partida) em direção ao destino
+            const tripStart = COORDS.origin;
+            const tripEnd = COORDS.destination;
+            const steps = 100; // Mais passos para simular a viagem mais longa
+            let step = 0;
+
+            // Função de interpolação para o movimento
+            const lerp = (a, b, t) => a + (b - a) * t;
+
+            rideInterval = setInterval(() => {
+                if (step <= steps) {
+                    const t = step / steps;
+                    const lat = lerp(tripStart[0], tripEnd[0], t);
+                    const lng = lerp(tripStart[1], tripEnd[1], t);
+
+                    // Move o marcador do motorista (agora com o passageiro)
+                    driverMarker.setLatLng([lat, lng]);
+                    
+                    // Atualiza o tempo restante (Simulação de 15 minutos de viagem)
+                    const totalTime = 15 * 60; 
+                    const elapsed = (totalTime / steps) * step;
+                    const remaining = totalTime - elapsed;
+                    
+                    if (remaining > 0) {
+                        const minutes = Math.floor(remaining / 60);
+                        const seconds = Math.floor(remaining % 60);
+                        arrivalTimeElement.textContent = `Faltam ${minutes} min ${seconds} seg`;
+                    }
+
+
+                    if (step === steps) {
+                        // Chegou ao destino
+                        clearInterval(rideInterval);
+                        statusTitle.textContent = 'Destino Atingido! Obrigado(a)! 👋';
+                        arrivalTimeElement.textContent = "Viagem Finalizada. Valor: R$ 19,50";
+                        driverMarker.setPopupContent("Chegamos ao destino!").openPopup();
+                        
+                        // Após 10 segundos, reseta para o estado inicial
+                        setTimeout(resetApp, 10000);
+                    }
+                    step++;
+                }
+            }, 300); // Atualiza a cada 0.3 segundos (mais rápido para a simulação)
+        }
+
+        /**
+         * Simula o cancelamento da viagem.
+         */
+        function cancelRide() {
+            if (rideInterval) {
+                clearInterval(rideInterval);
+            }
+            // Exibe mensagem de cancelamento por 3 segundos
+            statusTitle.textContent = 'Viagem Cancelada.';
+            driverCard.classList.add('hidden');
+            
+            setTimeout(resetApp, 3000);
+        }
+
+        /**
+         * Reseta o aplicativo para o estado de seleção inicial.
+         */
+        function resetApp() {
+            currentState = 'select';
+            stateStatus.classList.add('hidden');
+            stateSelect.classList.remove('hidden');
+            requestButton.disabled = false;
+
+            // Remove o marcador do motorista, se existir
+            if (driverMarker) {
+                map.removeLayer(driverMarker);
+                driverMarker = null;
+            }
+            
+            // Re-adiciona o marcador de origem, se tiver sido removido
+            if (!map.hasLayer(originMarker)) {
+                originMarker.addTo(map);
+            }
+
+            // Ajusta o mapa de volta para os pontos A e B
+            const bounds = L.latLngBounds(COORDS.origin, COORDS.destination);
+            map.fitBounds(bounds, { padding: [50, 50] });
+
+            // Garante que o mapa seja atualizado novamente
+            setTimeout(() => {
+                if (map) {
+                    map.invalidateSize();
+                }
+            }, 100);
+        }
+
+        // Inicializa o mapa ao carregar a janela
+        window.onload = initializeMap;
+    </script>
+</body>
+</html>
+
